@@ -42,6 +42,10 @@ Cleans a table of property sales in Nashville. The script:
 
 The housing script changes the table and drops columns, so keep a copy of the original data.
 
+## Credit
+
+Thank you to [Alex The Analyst](https://www.youtube.com/@AlexTheAnalyst). I followed his channel while I was learning data analysis, and his videos inspired these projects and encouraged me along the way.
+
 ## Author
 
 Benjamin Musyoki: [GitHub](https://github.com/BEN-JAH) · [Portfolio](https://benjaminmusyoki-github-io.vercel.app/) · [LinkedIn](https://www.linkedin.com/in/benjamin-musyoki-a597a2222/)
