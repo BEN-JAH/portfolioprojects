@@ -1,141 +1,192 @@
-Select *
-from portfolioProject..CovidDeaths
-where continent is not null
-order by 3,4
+/*
+COVID-19 data exploration
+Database: SQL Server (T-SQL)
+Data:     Our World in Data, 1 January 2020 to 30 April 2021
+Tables:   CovidDeaths, CovidVaccinations
 
---Select *
---from portfolioProject..CovidVaccinations
---order by 3,4
+Rows with no continent are totals for regions, such as "World" and "Europe".
+They are left out of the country queries so that nothing is counted twice.
+*/
 
--- select data we will use
-
-select location, date, total_cases, new_cases,total_deaths,population
-from portfolioProject..CovidDeaths
-order by 1,2
+USE portfolioProject;
+GO
 
 
--- total cases vs total deaths
--- shows likelihood of dieing
+-- 1. The data used in this project
 
-select location, date, total_cases,total_deaths, (total_deaths/total_cases)*100 as Deathpercentage
-From portfolioProject..CovidDeaths
-where location like '%ken%'
-order by 1,2
-
--- total cases vs population
--- percentage of pop that got covid
-
-select location, date,population, total_cases, (total_cases/population)*100 as Deathpercentage
-From portfolioProject..CovidDeaths
---where location like '%ken%'
-order by 1,2
+SELECT location, date, total_cases, new_cases, total_deaths, population
+FROM dbo.CovidDeaths
+WHERE continent IS NOT NULL
+ORDER BY location, date;
 
 
--- countries with highest infection rate
+-- 2. Total cases vs total deaths in Kenya
+-- Deaths as a percentage of confirmed cases
 
-select location, MAX(total_cases) as highestinfection,MAX (total_cases/population)*100 as percentagepopinfected
-From portfolioProject..CovidDeaths
---where location like '%ken%'
-group by location,population
-order by percentagepopinfected desc
-
-
--- continent
+SELECT location, date, total_cases, total_deaths,
+       CAST(total_deaths AS float) / NULLIF(CAST(total_cases AS float), 0) * 100 AS deathpercentage
+FROM dbo.CovidDeaths
+WHERE location = 'Kenya'
+ORDER BY date;
 
 
+-- 3. Total cases vs population
+-- Percentage of each country's population with a confirmed case
 
--- showing continents with highest deaths per pop
-
-select location, MAX(cast(total_deaths as int )) as totaldeathcount
-From portfolioProject..CovidDeaths
---where location like '%ken%'
-where continent is  null
-group by location
-order by totaldeathcount desc
-
-
--- GLOBAL NUMBERS
-select date, sum(total_cases), sum(cast(new_deaths as int)), 
-sum(cast(new_deaths as int))/ sum(new_cases) *100 as deathpercentage --,total_deaths, (total_deaths/total_cases)*100 as Deathpercentage
-From portfolioProject..CovidDeaths
---where location like '%ken%'
-where continent is not null
-group by date
-order by 1,2
+SELECT location, date, population, total_cases,
+       CAST(total_cases AS float) / NULLIF(CAST(population AS float), 0) * 100 AS percentpopulationinfected
+FROM dbo.CovidDeaths
+WHERE continent IS NOT NULL
+ORDER BY location, date;
 
 
+-- 4. Countries with the highest infection rate
 
-select dea.continent, dea.location, dea.date, dea.population, vac.new_vaccinations
-, sum(cast(vac.new_vaccinations as int)) over (partition by dea.location order by dea.location
-, dea.date) as rollingpeoplevaccinated
-from portfolioProject..CovidDeaths dea
-join portfolioProject..CovidVaccinations vac
-   on dea.location = vac.location
-   and dea.date = vac.date
-where dea.continent is not null
-order by 2,3
+SELECT location, population,
+       MAX(CAST(total_cases AS bigint)) AS highestinfectioncount,
+       MAX(CAST(total_cases AS float) / NULLIF(CAST(population AS float), 0)) * 100 AS percentpopulationinfected
+FROM dbo.CovidDeaths
+WHERE continent IS NOT NULL
+GROUP BY location, population
+ORDER BY percentpopulationinfected DESC;
 
 
---use cte
+-- 5. Countries with the most deaths, and deaths per 100,000 people
 
-with popvsvac (continent, location, date,population, new_vaccinations, rollingpeoplevaccinated)
-as (
-select dea.continent, dea.location, dea.date, dea.population, vac.new_vaccinations
-, sum(convert(int,vac.new_vaccinations )) over (partition by dea.location order by dea.location
-, dea.date) as rollingpeoplevaccinated
-from portfolioProject..CovidDeaths dea
-join portfolioProject..CovidVaccinations vac
-   on dea.location = vac.location
-   and dea.date = vac.date
-where dea.continent is not null
---order by 2,3
+SELECT location, population,
+       MAX(CAST(total_deaths AS bigint)) AS totaldeathcount,
+       MAX(CAST(total_deaths AS float) / NULLIF(CAST(population AS float), 0)) * 100000 AS deathsper100k
+FROM dbo.CovidDeaths
+WHERE continent IS NOT NULL
+GROUP BY location, population
+ORDER BY totaldeathcount DESC;
+
+
+-- 6. Deaths by continent
+-- Adds up each country's latest total
+
+WITH countrytotals AS (
+    SELECT continent, location,
+           MAX(CAST(total_deaths AS bigint)) AS totaldeathcount
+    FROM dbo.CovidDeaths
+    WHERE continent IS NOT NULL
+    GROUP BY continent, location
 )
-select*, (rollingpeoplevaccinated/population)*100
-from popvsvac
+SELECT continent, SUM(totaldeathcount) AS totaldeathcount
+FROM countrytotals
+GROUP BY continent
+ORDER BY totaldeathcount DESC;
 
 
+-- 7. Global numbers for each day
 
--- Temp table
+SELECT date,
+       SUM(CAST(new_cases AS bigint))  AS newcases,
+       SUM(CAST(new_deaths AS bigint)) AS newdeaths,
+       SUM(CAST(new_deaths AS float)) / NULLIF(SUM(CAST(new_cases AS float)), 0) * 100 AS deathpercentage
+FROM dbo.CovidDeaths
+WHERE continent IS NOT NULL
+GROUP BY date
+ORDER BY date;
 
-create table #percentpopulationvaccinated
-(continent nvarchar(255),
-location nvarchar(255),
-date datetime,
-population numeric,
-new_vaccinations numeric,
-rollingpeoplevaccinated numeric
+
+-- 8. Global numbers for the whole period
+
+SELECT SUM(CAST(new_cases AS bigint))  AS totalcases,
+       SUM(CAST(new_deaths AS bigint)) AS totaldeaths,
+       SUM(CAST(new_deaths AS float)) / NULLIF(SUM(CAST(new_cases AS float)), 0) * 100 AS deathpercentage
+FROM dbo.CovidDeaths
+WHERE continent IS NOT NULL;
+
+
+-- 9. Running total of vaccine doses in each country
+-- new_vaccinations counts doses, and one person can have more than one dose
+
+SELECT dea.continent, dea.location, dea.date, dea.population, vac.new_vaccinations,
+       SUM(CAST(vac.new_vaccinations AS bigint))
+           OVER (PARTITION BY dea.location ORDER BY dea.date) AS rollingdosesgiven
+FROM dbo.CovidDeaths AS dea
+JOIN dbo.CovidVaccinations AS vac
+  ON dea.location = vac.location
+ AND dea.date = vac.date
+WHERE dea.continent IS NOT NULL
+ORDER BY dea.location, dea.date;
+
+
+-- 10. Doses per 100 people, using a CTE
+
+WITH popvsvac AS (
+    SELECT dea.continent, dea.location, dea.date, dea.population, vac.new_vaccinations,
+           SUM(CAST(vac.new_vaccinations AS bigint))
+               OVER (PARTITION BY dea.location ORDER BY dea.date) AS rollingdosesgiven
+    FROM dbo.CovidDeaths AS dea
+    JOIN dbo.CovidVaccinations AS vac
+      ON dea.location = vac.location
+     AND dea.date = vac.date
+    WHERE dea.continent IS NOT NULL
 )
-
-insert into #percentpopulationvaccinated
-select dea.continent, dea.location, dea.date, dea.population, vac.new_vaccinations
-, sum(convert(int,vac.new_vaccinations )) over (partition by dea.location order by dea.location
-, dea.date) as rollingpeoplevaccinated
-from portfolioProject..CovidDeaths dea
-join portfolioProject..CovidVaccinations vac
-   on dea.location = vac.location
-   and dea.date = vac.date
-where dea.continent is not null
---order by 2,3
-
-select*, (rollingpeoplevaccinated/population)*100
-from #percentpopulationvaccinated
+SELECT continent, location, date, population, new_vaccinations, rollingdosesgiven,
+       CAST(rollingdosesgiven AS float) / NULLIF(CAST(population AS float), 0) * 100 AS dosesper100people
+FROM popvsvac
+ORDER BY location, date;
 
 
+-- 11. Percentage of people vaccinated, using a temporary table
+-- people_vaccinated counts each person once, from their first dose.
+-- Small places can pass 100% because they also vaccinate people from outside, such as workers.
+-- Countries don't report every day, so the running maximum carries the last figure forward.
 
--- creating view to store data for visualization
- 
-create view percentpopulationvaccinated as
-select dea.continent, dea.location, dea.date, dea.population, vac.new_vaccinations
-, sum(convert(int,vac.new_vaccinations )) over (partition by dea.location order by dea.location
-, dea.date) as rollingpeoplevaccinated
-from portfolioProject..CovidDeaths dea
-join portfolioProject..CovidVaccinations vac
-   on dea.location = vac.location
-   and dea.date = vac.date
-where dea.continent is not null
---order by 2,3
+DROP TABLE IF EXISTS #percentpopulationvaccinated;
+
+CREATE TABLE #percentpopulationvaccinated (
+    continent         nvarchar(255),
+    location          nvarchar(255),
+    date              date,
+    population        bigint,
+    peoplevaccinated  bigint
+);
+
+INSERT INTO #percentpopulationvaccinated (continent, location, date, population, peoplevaccinated)
+SELECT dea.continent, dea.location, dea.date, dea.population,
+       MAX(CAST(vac.people_vaccinated AS bigint))
+           OVER (PARTITION BY dea.location ORDER BY dea.date)
+FROM dbo.CovidDeaths AS dea
+JOIN dbo.CovidVaccinations AS vac
+  ON dea.location = vac.location
+ AND dea.date = vac.date
+WHERE dea.continent IS NOT NULL;
+
+SELECT location, population,
+       MAX(peoplevaccinated) AS peoplevaccinated,
+       MAX(CAST(peoplevaccinated AS float) / NULLIF(CAST(population AS float), 0)) * 100 AS percentpopulationvaccinated
+FROM #percentpopulationvaccinated
+GROUP BY location, population
+HAVING MAX(peoplevaccinated) IS NOT NULL
+ORDER BY percentpopulationvaccinated DESC;
+GO
 
 
+-- 12. View to store the vaccination data for charts
 
-select* 
-from percentpopulationvaccinated
+DROP VIEW IF EXISTS dbo.percentpopulationvaccinated;
+GO
+
+CREATE VIEW dbo.percentpopulationvaccinated AS
+SELECT dea.continent, dea.location, dea.date, dea.population,
+       SUM(CAST(vac.new_vaccinations AS bigint))
+           OVER (PARTITION BY dea.location ORDER BY dea.date) AS rollingdosesgiven,
+       MAX(CAST(vac.people_vaccinated AS bigint))
+           OVER (PARTITION BY dea.location ORDER BY dea.date) AS peoplevaccinated,
+       MAX(CAST(vac.people_vaccinated AS float))
+           OVER (PARTITION BY dea.location ORDER BY dea.date)
+           / NULLIF(CAST(dea.population AS float), 0) * 100 AS percentpopulationvaccinated
+FROM dbo.CovidDeaths AS dea
+JOIN dbo.CovidVaccinations AS vac
+  ON dea.location = vac.location
+ AND dea.date = vac.date
+WHERE dea.continent IS NOT NULL;
+GO
+
+SELECT continent, location, date, population, rollingdosesgiven, peoplevaccinated, percentpopulationvaccinated
+FROM dbo.percentpopulationvaccinated
+ORDER BY location, date;

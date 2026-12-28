@@ -1,142 +1,173 @@
--- cleaning data in SQL
+/*
+Nashville housing data cleaning
+Database: SQL Server (T-SQL)
+Table:    nashvilleHousing
 
-select* 
-from portfolioProject..nashvilleHousing
+This script changes the table and drops columns, so keep a copy of the original data.
+Run it once, from top to bottom, on a fresh import.
+*/
 
--- standard date format
+USE portfolioProject;
+GO
 
-select Saledate, convert(date, saledate)
-from portfolioProject..nashvilleHousing
-
-
-update nashvilleHousing
-set SaleDate = convert(date,saledate)
-
-
---populate property address
-
-select *
-from portfolioProject..nashvilleHousing
---where propertyaddress is null
-order by ParcelID
+SELECT *
+FROM dbo.nashvilleHousing;
 
 
-select a.ParcelID, a.PropertyAddress, b.ParcelID, ISNULL(a.PropertyAddress, b.PropertyAddress)
-from portfolioProject..nashvilleHousing a
-join portfolioProject..nashvilleHousing b
-  on a.ParcelID = b.ParcelID
-  and a.[UniqueID ] <> b.[UniqueID ]
-where a.PropertyAddress is null
+-- 1. Standard date format
+-- Changing the column type removes the time, which is always midnight
+
+ALTER TABLE dbo.nashvilleHousing
+ALTER COLUMN SaleDate date;
+GO
 
 
-update a
-set PropertyAddress = ISNULL(a.PropertyAddress, b.PropertyAddress)
-from portfolioProject..nashvilleHousing a
-join portfolioProject..nashvilleHousing b
-  on a.ParcelID = b.ParcelID
-  and a.[UniqueID ] <> b.[UniqueID ]
-where a.PropertyAddress is null
+-- 2. Fill in missing property addresses
+-- Sales with the same parcel ID are for the same property
+
+SELECT a.ParcelID, a.PropertyAddress, b.PropertyAddress AS matchingaddress
+FROM dbo.nashvilleHousing AS a
+JOIN dbo.nashvilleHousing AS b
+  ON a.ParcelID = b.ParcelID
+ AND a.[UniqueID ] <> b.[UniqueID ]
+WHERE a.PropertyAddress IS NULL
+  AND b.PropertyAddress IS NOT NULL;
+
+UPDATE a
+SET PropertyAddress = b.PropertyAddress
+FROM dbo.nashvilleHousing AS a
+JOIN dbo.nashvilleHousing AS b
+  ON a.ParcelID = b.ParcelID
+ AND a.[UniqueID ] <> b.[UniqueID ]
+WHERE a.PropertyAddress IS NULL
+  AND b.PropertyAddress IS NOT NULL;
+GO
 
 
+-- 3. Split the property address into street and city
+-- REPLACE also removes the double spaces after house numbers
 
--- breaking address into individual columns
+ALTER TABLE dbo.nashvilleHousing
+ADD propertysplitaddress nvarchar(255);
 
-select PropertyAddress
-from portfolioProject..nashvilleHousing
+ALTER TABLE dbo.nashvilleHousing
+ADD propertysplitcity nvarchar(255);
+GO
 
-select
-SUBSTRING(propertyaddress, 1, charindex(',', propertyaddress)) as address
-from portfolioProject..nashvilleHousing
-
-
--- owner address
-SELECT owneraddress
-from portfolioProject..nashvilleHousing
-
-SELECT 
-PARSENAME(replace(owneraddress, ',', '.'),3),
-PARSENAME(replace(owneraddress, ',', '.'),2),
-PARSENAME(replace(owneraddress, ',', '.'),1)
-from portfolioProject..nashvilleHousing
-
-alter table nashvillehousing
-add ownersplitaddress Nvarchar(255);
-
-update nashvilleHousing
-set ownersplitaddress = PARSENAME(replace(owneraddress, ',', '.'),3)
+UPDATE dbo.nashvilleHousing
+SET propertysplitaddress = REPLACE(TRIM(SUBSTRING(PropertyAddress, 1, CHARINDEX(',', PropertyAddress) - 1)), '  ', ' '),
+    propertysplitcity    = TRIM(SUBSTRING(PropertyAddress, CHARINDEX(',', PropertyAddress) + 1, LEN(PropertyAddress)))
+WHERE CHARINDEX(',', PropertyAddress) > 0;
+GO
 
 
-alter table nashvillehousing
-add ownersplitcity Nvarchar(255);
+-- 4. Split the owner address into street, city and state
+-- PARSENAME splits on full stops and counts from the right
 
-update nashvilleHousing
-set ownersplitcity = PARSENAME(replace(owneraddress, ',', '.'),2)
+ALTER TABLE dbo.nashvilleHousing
+ADD ownersplitaddress nvarchar(255);
 
+ALTER TABLE dbo.nashvilleHousing
+ADD ownersplitcity nvarchar(255);
 
-alter table nashvillehousing
-add ownersplitstate Nvarchar(255);
+ALTER TABLE dbo.nashvilleHousing
+ADD ownersplitstate nvarchar(255);
+GO
 
-update nashvilleHousing
-set ownersplitstate = PARSENAME(replace(owneraddress, ',', '.'),1)
-
-select *
-from portfolioProject..nashvilleHousing
-
-
--- change Y and N to yes and no in "sold as vacant"
-
-select distinct(SoldAsVacant),count(soldASvacant)
-from portfolioProject..nashvilleHousing
-group by SoldAsVacant
-order by 2
+UPDATE dbo.nashvilleHousing
+SET ownersplitaddress = REPLACE(TRIM(PARSENAME(REPLACE(OwnerAddress, ',', '.'), 3)), '  ', ' '),
+    ownersplitcity    = TRIM(PARSENAME(REPLACE(OwnerAddress, ',', '.'), 2)),
+    ownersplitstate   = TRIM(PARSENAME(REPLACE(OwnerAddress, ',', '.'), 1));
+GO
 
 
+-- 5. Change Y and N to Yes and No in "sold as vacant"
 
-select soldAsVacant
-, case when soldasvacant = 'Y' then 'Yes'
-       when soldasvacant = 'N' then 'No'
-	   ELSE soldasvacant
-	   END
-from portfolioProject..nashvilleHousing
+SELECT SoldAsVacant, COUNT(*) AS sales
+FROM dbo.nashvilleHousing
+GROUP BY SoldAsVacant
+ORDER BY sales;
 
-update nashvilleHousing
-set SoldAsVacant = case when soldasvacant = 'Y' then 'Yes'
-       when soldasvacant = 'N' then 'No'
-	    ELSE soldasvacant
-	   END
+UPDATE dbo.nashvilleHousing
+SET SoldAsVacant = CASE SoldAsVacant
+                       WHEN 'Y' THEN 'Yes'
+                       WHEN 'N' THEN 'No'
+                       ELSE SoldAsVacant
+                   END;
 
 
--- removing duplicates
+-- 6. Use one name for each type of land
+-- The data has three spellings of the same vacant land type
 
-WITH rownumCTE AS(
-select *,
-     ROW_NUMBER() OVER (
-	 PARTITION BY parcelID,
-	             propertyAddress,
-				 saleprice,
-				 saledate,
-				 legalreference
-				 ORDER BY
-				 uniqueID
-				 ) row_num
+UPDATE dbo.nashvilleHousing
+SET LandUse = 'VACANT RESIDENTIAL LAND'
+WHERE LandUse IN ('VACANT RES LAND', 'VACANT RESIENTIAL LAND');
 
-from portfolioProject..nashvilleHousing
---order by ParcelID
+
+-- 7. Remove duplicate sales
+-- Keeps the first record of each sale
+
+WITH rownumCTE AS (
+    SELECT [UniqueID ],
+           ROW_NUMBER() OVER (
+               PARTITION BY ParcelID, PropertyAddress, SalePrice, SaleDate, LegalReference
+               ORDER BY [UniqueID ]
+           ) AS row_num
+    FROM dbo.nashvilleHousing
 )
-select *
-from rownumCTE
-where row_num >1
---order by PropertyAddress
+DELETE FROM dbo.nashvilleHousing
+WHERE [UniqueID ] IN (SELECT [UniqueID ] FROM rownumCTE WHERE row_num > 1);
+GO
 
 
--- deleting unused columns
+-- 8. Delete columns that are no longer needed
+-- The addresses are now in the split columns
 
-select *
-from portfolioProject..nashvilleHousing
+ALTER TABLE dbo.nashvilleHousing
+DROP COLUMN OwnerAddress;
 
-ALTER TABLE portfolioProject..nashvilleHousing
-DROP COLUMN owneraddress, taxdistrict,propertyaddress
+ALTER TABLE dbo.nashvilleHousing
+DROP COLUMN PropertyAddress;
 
-ALTER TABLE portfolioProject..nashvilleHousing
-DROP COLUMN saledate
+ALTER TABLE dbo.nashvilleHousing
+DROP COLUMN TaxDistrict;
+GO
 
+
+-- 9. Check the cleaned data
+-- The last three columns should all be 0
+
+SELECT COUNT(*) AS totalsales,
+       SUM(CASE WHEN propertysplitaddress IS NULL THEN 1 ELSE 0 END) AS missingaddresses,
+       SUM(CASE WHEN SoldAsVacant NOT IN ('Yes', 'No') THEN 1 ELSE 0 END) AS unclearlabels,
+       COUNT(*) - COUNT(DISTINCT [UniqueID ]) AS repeatedids
+FROM dbo.nashvilleHousing;
+
+
+-- 10. Use the cleaned data: sales and median price by year
+-- The median is the middle price, or the average of the middle two
+
+WITH rankedsales AS (
+    SELECT YEAR(SaleDate) AS saleyear, SalePrice,
+           ROW_NUMBER() OVER (PARTITION BY YEAR(SaleDate) ORDER BY SalePrice) AS pricerank,
+           COUNT(*) OVER (PARTITION BY YEAR(SaleDate)) AS sales
+    FROM dbo.nashvilleHousing
+)
+SELECT saleyear,
+       MAX(sales) AS sales,
+       AVG(CAST(SalePrice AS float)) AS medianprice
+FROM rankedsales
+WHERE pricerank IN ((sales + 1) / 2, (sales + 2) / 2)
+GROUP BY saleyear
+ORDER BY saleyear;
+
+
+-- 11. Sales and average price by city
+
+SELECT propertysplitcity AS city,
+       COUNT(*) AS sales,
+       AVG(CAST(SalePrice AS float)) AS averageprice
+FROM dbo.nashvilleHousing
+GROUP BY propertysplitcity
+HAVING COUNT(*) >= 100
+ORDER BY sales DESC;
